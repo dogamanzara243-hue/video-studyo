@@ -192,7 +192,7 @@
         <div>
           <label class="block text-xs font-semibold text-indigo-300 mb-1">🎙️ Seslendirme MP3 (URL)</label>
           <input id="narrationUrlInput" type="url" placeholder="Ses stüdyosundan aktarılan konuşma..." class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 text-xs text-white" />
-          <p class="text-[10px] text-slate-500 mt-1">Konuşma tam ses seviyesinde, müzik ayrı ve kısık çalar.</p>
+          <p class="text-[10px] text-slate-500 mt-1">Konuşma tam ses seviyesinde çalar. Altyazı sahne süreleri metin uzunluğuna göre yaklaşık eşleştirilir; kelime düzeyinde zaman kodu değildir.</p>
         </div>
       </div>
 
@@ -358,6 +358,22 @@ async def render_coklu_mp4(scenes_json, voice="tr-TR-AhmetNeural", rate="+5%", s
   os.makedirs(work_dir, exist_ok=True)
   clips = []
 
+  # Harici seslendirmeyi baştan yükle; sahne sürelerini konuşma metni ağırlığına göre dağıt.
+  narration = None
+  scene_weights = [max(1, len((item.get("cap") or "").split())) for item in scenes]
+  if narration_url and narration_url.strip():
+    try:
+      n_path = os.path.join(work_dir, "narration.mp3")
+      nr = requests.get(narration_url.strip(), timeout=60)
+      nr.raise_for_status()
+      with open(n_path, "wb") as f:
+        f.write(nr.content)
+      narration = AudioFileClip(n_path)
+      total_weight = max(1, sum(scene_weights))
+      scene_durations = [float(narration.duration) * weight / total_weight for weight in scene_weights]
+    except Exception as e:
+      raise gr.Error(f"Seslendirme MP3 yüklenemedi: {e}")
+
   for idx, s in enumerate(scenes):
     img_url = (s.get("img") or "").strip()
     caption = (s.get("cap") or f"Sahne {idx + 1}").strip()
@@ -380,7 +396,7 @@ async def render_coklu_mp4(scenes_json, voice="tr-TR-AhmetNeural", rate="+5%", s
 
     prepare_frame(img_raw, caption, img_styled, size=(1080, 1920), style=sub_style)
 
-    if not narration_url or not narration_url.strip():
+    if narration is None:
       try:
         await edge_tts.Communicate(caption, voice, rate=rate).save(audio_mp3)
         audio_clip = AudioFileClip(audio_mp3)
@@ -390,30 +406,18 @@ async def render_coklu_mp4(scenes_json, voice="tr-TR-AhmetNeural", rate="+5%", s
         dur = min_dur
         clip = ImageClip(img_styled).set_duration(dur)
     else:
-      # Harici seslendirme kullanılıyorsa sahne başına ikinci bir TTS üretme.
-      clip = ImageClip(img_styled).set_duration(min_dur)
+      # Her sahne, birleşik seslendirme süresinden metin uzunluğuna göre pay alır.
+      dur = max(0.1, scene_durations[idx])
+      clip = ImageClip(img_styled).set_duration(dur)
 
     clips.append(clip)
 
   final_video = concatenate_videoclips(clips, method="compose")
 
-  # Ses stüdyosundan gelen konuşmayı tam seviyede ayrı anlatım kanalı olarak ekle.
-  if narration_url and narration_url.strip():
-    try:
-      n_path = os.path.join(work_dir, "narration.mp3")
-      nr = requests.get(narration_url.strip(), timeout=60)
-      nr.raise_for_status()
-      with open(n_path, "wb") as f:
-        f.write(nr.content)
-      narration = AudioFileClip(n_path)
-      if narration.duration > final_video.duration:
-        extra = narration.duration - final_video.duration
-        clips[-1] = clips[-1].set_duration(clips[-1].duration + extra)
-        final_video = concatenate_videoclips(clips, method="compose")
-      narration = narration.volumex(1.0).subclip(0, final_video.duration)
-      final_video = final_video.set_audio(narration)
-    except Exception as e:
-      raise gr.Error(f"Seslendirme MP3 yüklenemedi: {e}")
+  # Konuşma kaydını görüntüyle aynı toplam süreye yerleştir.
+  if narration is not None:
+    narration = narration.volumex(1.0).subclip(0, final_video.duration)
+    final_video = final_video.set_audio(narration)
 
   if music_url and music_url.strip():
     try:
@@ -672,6 +676,15 @@ demo.launch(share=True, debug=False)</code></pre>
       const scenes = collectScenes();
       if (!scenes.length) return showStatus("Önce en az bir sahne ekleyin.", true);
 
+      // Seslendirme varsa önizleme sürelerini metin uzunluğuna göre yaklaşık eşleştir.
+      const totalVoiceSeconds = narrationPlayer.src && Number.isFinite(narrationPlayer.duration) && narrationPlayer.duration > 0
+        ? narrationPlayer.duration : 0;
+      const weights = scenes.map(x => Math.max(1, (x.cap || "").trim().split(/\\s+/).filter(Boolean).length));
+      const weightSum = weights.reduce((a, b) => a + b, 0) || 1;
+      const previewDurations = totalVoiceSeconds
+        ? weights.map(w => totalVoiceSeconds * w / weightSum)
+        : scenes.map(x => x.dur);
+
       isPlaying = true;
       let i = 0;
 
@@ -687,7 +700,7 @@ demo.launch(share=True, debug=False)</code></pre>
         stageCaption.textContent = s.cap;
         stageInfo.textContent = `Oynatılıyor: Sahne ${s.num} / ${scenes.length} (${s.dur} sn)`;
         stageImg.style.transform = "scale(1.08)";
-        const ms = s.dur * 1000;
+        const ms = (previewDurations[i - 1] || s.dur) * 1000;
         i++;
         playTimer = setTimeout(runStep, ms);
       }
