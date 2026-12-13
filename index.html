@@ -217,6 +217,14 @@
         </div>
       </div>
 
+      <div id="dal-scene-timeline" class="bg-slate-950/80 border border-cyan-500/25 rounded-xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div><div class="text-xs font-bold text-cyan-300">🎞️ Görsel Sahne Zaman Çizelgesi</div><p class="text-[10px] text-slate-500 mt-1">Sahneleri sürükleyerek sıralayın; pay çubuğunu değiştirerek seslendirme içindeki süresini ayarlayın.</p></div>
+          <span id="dalTimelineDuration" class="text-[10px] text-slate-400">Süre hesaplanıyor…</span>
+        </div>
+        <div id="dalTimelineTrack" class="flex gap-2 overflow-x-auto pb-2 min-h-[94px]"></div>
+        <p id="dalTimelineHint" class="text-[10px] text-slate-500">Seslendirme MP3 süresi yüklendiğinde sahne başlangıç ve bitişleri gerçek toplam süreye göre yaklaşık gösterilir.</p>
+      </div>
       <div id="scenesContainer" class="space-y-3"></div>
 
       <!-- Aksiyon Butonları -->
@@ -758,6 +766,7 @@ demo.launch(share=True, debug=False)</code></pre>
         totalSec += d;
       });
       sceneSummary.textContent = `Toplam: ${cards.length} sahne • Tahmini süre: ${totalSec} sn`;
+      if (typeof refreshSceneTimeline === "function") refreshSceneTimeline();
     }
 
     function addScene(imgUrl = "", caption = "", duration = 4, timingWeight = "", subtitleCorrection = "") {
@@ -812,6 +821,7 @@ demo.launch(share=True, debug=False)</code></pre>
 
       scenesContainer.appendChild(card);
       refreshSceneNumbers();
+      refreshSceneTimeline();
     }
 
     function collectScenes() {
@@ -823,6 +833,101 @@ demo.launch(share=True, debug=False)</code></pre>
         timingWeight: Math.max(0, Number(c.querySelector(".scene-time-weight")?.value) || 0),
         subtitle: c.querySelector(".scene-subtitle")?.value.trim() || ""
       }));
+    }
+
+    // Görsel zaman çizelgesi: sürükle-bırak sahne sırası ve pay tabanlı süre düzenleme.
+    const dalTimelineTrack = document.getElementById("dalTimelineTrack");
+    const dalTimelineDuration = document.getElementById("dalTimelineDuration");
+    const dalTimelineHint = document.getElementById("dalTimelineHint");
+    let dalDraggingScene = null;
+
+    function refreshSceneTimeline() {
+      if (!dalTimelineTrack || !scenesContainer) return;
+      const cards = [...scenesContainer.querySelectorAll(".scene-card")];
+      dalTimelineTrack.innerHTML = "";
+      if (!cards.length) {
+        dalTimelineTrack.innerHTML = '<div class="text-xs text-slate-500 py-4">Henüz sahne eklenmedi.</div>';
+        if (dalTimelineDuration) dalTimelineDuration.textContent = "0 sahne";
+        return;
+      }
+      const weights = cards.map(card => {
+        const explicit = Number(card.querySelector(".scene-time-weight")?.value) || 0;
+        const caption = card.querySelector(".scene-cap")?.value || "";
+        return Math.max(1, explicit || caption.trim().split(/\\s+/).filter(Boolean).length || 1);
+      });
+      const weightSum = weights.reduce((sum, value) => sum + value, 0) || 1;
+      const narrationDuration = Number.isFinite(narrationPlayer.duration) && narrationPlayer.duration > 0
+        ? narrationPlayer.duration : 0;
+      const totalDuration = narrationDuration || cards.reduce((sum, card) => sum + Math.max(1, Number(card.querySelector(".scene-dur")?.value) || 4), 0);
+      let cursor = 0;
+      cards.forEach((card, index) => {
+        const share = weights[index] / weightSum;
+        const segmentDuration = totalDuration * share;
+        const start = cursor;
+        const end = cursor + segmentDuration;
+        cursor = end;
+        const item = document.createElement("div");
+        item.className = "shrink-0 rounded-lg border border-cyan-500/30 bg-slate-900 p-2 space-y-2";
+        item.style.width = Math.max(150, Math.min(260, 150 + share * 260)) + "px";
+        item.draggable = true;
+        item.dataset.sceneIndex = String(index);
+        item.innerHTML = `
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[10px] font-bold text-cyan-300">☷ SAHNE ${index + 1}</span>
+            <span class="text-[10px] text-slate-400">${start.toFixed(1)}–${end.toFixed(1)} sn</span>
+          </div>
+          <div class="h-2 rounded-full bg-slate-800 overflow-hidden"><div class="h-full rounded-full bg-gradient-to-r from-cyan-500 to-indigo-500" style="width:100%"></div></div>
+          <div class="flex items-center gap-2">
+            <label class="text-[9px] text-slate-400 whitespace-nowrap">Süre payı</label>
+            <input type="range" min="1" max="100" step="1" value="${Math.max(1, Math.min(100, Math.round(share * 100)))}" class="dal-timeline-weight w-full accent-cyan-400" aria-label="Sahne ${index + 1} süre payı" />
+          </div>
+          <div class="text-[10px] text-slate-300 truncate">${(card.querySelector(".scene-cap")?.value || "İsimsiz sahne").replace(/[<>]/g, "")}</div>
+          <div class="text-[9px] text-slate-500">Sürükleyerek sırala</div>
+        `;
+        item.addEventListener("dragstart", event => {
+          dalDraggingScene = card;
+          item.classList.add("opacity-40");
+          if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+        });
+        item.addEventListener("dragend", () => {
+          item.classList.remove("opacity-40");
+          dalDraggingScene = null;
+          [...dalTimelineTrack.children].forEach(child => child.classList.remove("ring-2", "ring-cyan-400"));
+        });
+        item.addEventListener("dragover", event => {
+          event.preventDefault();
+          item.classList.add("ring-2", "ring-cyan-400");
+        });
+        item.addEventListener("dragleave", () => item.classList.remove("ring-2", "ring-cyan-400"));
+        item.addEventListener("drop", event => {
+          event.preventDefault();
+          item.classList.remove("ring-2", "ring-cyan-400");
+          if (!dalDraggingScene || dalDraggingScene === card) return;
+          const rect = item.getBoundingClientRect();
+          const insertAfter = event.clientX > rect.left + rect.width / 2;
+          if (insertAfter) scenesContainer.insertBefore(dalDraggingScene, card.nextElementSibling);
+          else scenesContainer.insertBefore(dalDraggingScene, card);
+          refreshSceneNumbers();
+          refreshSceneTimeline();
+          saveDraftNow();
+        });
+        item.querySelector(".dal-timeline-weight").addEventListener("input", event => {
+          const weightInput = card.querySelector(".scene-time-weight");
+          if (weightInput) weightInput.value = event.target.value;
+          refreshSceneTimeline();
+          saveDraftNow();
+        });
+        dalTimelineTrack.appendChild(item);
+      });
+      if (dalTimelineDuration) dalTimelineDuration.textContent = `${cards.length} sahne • ${totalDuration.toFixed(1)} sn toplam`;
+      if (dalTimelineHint) dalTimelineHint.textContent = narrationDuration
+        ? "Seslendirme süresi yüklendi. Başlangıç/bitiş değerleri, sahne paylarına göre yaklaşık hesaplanır."
+        : "Seslendirme süresi henüz yüklenmedi; süreler sahne sürelerinden tahmin edilir. MP3 yüklendiğinde çizelge otomatik güncellenir.";
+    }
+
+    if (narrationPlayer) {
+      narrationPlayer.addEventListener("loadedmetadata", refreshSceneTimeline);
+      narrationPlayer.addEventListener("durationchange", refreshSceneTimeline);
     }
 
     addSceneBtn.addEventListener("click", () => addScene("", "", 4));
@@ -1160,9 +1265,10 @@ demo.launch(share=True, debug=False)</code></pre>
     }
 
     consumeBridgeData(false);
+    refreshSceneTimeline();
     if (scenesContainer) {
-      scenesContainer.addEventListener("input", saveDraftNow);
-      scenesContainer.addEventListener("click", () => setTimeout(saveDraftNow, 50));
+      scenesContainer.addEventListener("input", () => { saveDraftNow(); refreshSceneTimeline(); });
+      scenesContainer.addEventListener("click", () => setTimeout(() => { saveDraftNow(); refreshSceneTimeline(); }, 50));
     }
 
   
