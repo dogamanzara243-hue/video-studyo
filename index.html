@@ -336,7 +336,7 @@ def create_word_subtitles(audio_path, work_dir):
       start = group[0]["start"]
       end = max(group[-1]["end"], start + 0.12)
       text = " ".join(item["text"] for item in group)
-      srt.write(f"{index}\\n{seconds_to_srt(start)} --> {seconds_to_srt(end)}\\n{text}\\n\\n")
+      srt.write(f"{index}\n{seconds_to_srt(start)} --> {seconds_to_srt(end)}\n{text}\n\n")
 
   header = """[Script Info]
 ScriptType: v4.00+
@@ -358,12 +358,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
       start = group[0]["start"]
       end = max(group[-1]["end"], start + 0.12)
       karaoke = []
-      for item in group:
-        duration_cs = max(1, int(round((item["end"] - item["start"]) * 100)))
+      for item_index, item in enumerate(group):
+        next_start = group[item_index + 1]["start"] if item_index + 1 < len(group) else item["end"]
+        duration_cs = max(1, int(round((next_start - item["start"]) * 100)))
         karaoke.append(f"{{\\k{duration_cs}}}{ass_escape(item['text'])}")
       ass.write(
         f"Dialogue: 0,{seconds_to_ass(start)},{seconds_to_ass(end)},Karaoke,,0,0,0,,"
-        + " ".join(karaoke) + "\\n"
+        + " ".join(karaoke) + "\n"
       )
   return srt_path, ass_path
 
