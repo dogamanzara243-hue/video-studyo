@@ -331,7 +331,7 @@ def seconds_to_ass(value):
 def ass_escape(value):
   return str(value).replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
 
-def create_word_subtitles(audio_path, work_dir):
+def create_word_subtitles(audio_path, work_dir, scenes=None, scene_durations=None):
   global alignment_model
   if alignment_model is None:
     alignment_model = WhisperModel("small", device="auto", compute_type="default")
@@ -347,6 +347,34 @@ def create_word_subtitles(audio_path, work_dir):
           words.append({"start": float(word.start), "end": float(word.end), "text": token})
   if not words:
     raise RuntimeError("Ses kaydından kelime zamanları çıkarılamadı.")
+
+  # Kullanıcının sahne bazında düzelttiği altyazı metnini, ilgili sahnenin
+  # zaman aralığına dağıt; boş bırakılan sahnelerde Whisper metnini koru.
+  if scenes and scene_durations:
+    corrected_words = []
+    cursor = 0.0
+    for scene, scene_duration in zip(scenes, scene_durations):
+      scene_start = cursor
+      scene_end = cursor + max(0.05, float(scene_duration))
+      correction = (scene.get("subtitle") or "").strip()
+      scene_words = [w for w in words if scene_start <= ((w["start"] + w["end"]) / 2) < scene_end]
+      if correction:
+        tokens = correction.split()
+        span_start = max(scene_start, scene_words[0]["start"]) if scene_words else scene_start
+        span_end = min(scene_end, scene_words[-1]["end"]) if scene_words else scene_end
+        span_end = max(span_end, span_start + 0.08)
+        weights = [max(1, len(token)) for token in tokens]
+        total_chars = sum(weights) or len(tokens)
+        elapsed = span_start
+        for token, weight in zip(tokens, weights):
+          token_end = elapsed + (span_end - span_start) * weight / total_chars
+          corrected_words.append({"start": elapsed, "end": max(elapsed + 0.04, token_end), "text": token})
+          elapsed = token_end
+      else:
+        corrected_words.extend(scene_words)
+      cursor = scene_end
+    if corrected_words:
+      words = sorted(corrected_words, key=lambda item: item["start"])
 
   srt_path = os.path.join(work_dir, "altyazilar_kelime_zamanli.srt")
   ass_path = os.path.join(work_dir, "altyazilar_vurgulu.ass")
@@ -471,7 +499,12 @@ async def render_coklu_mp4(scenes_json, voice="tr-TR-AhmetNeural", rate="+5%", s
 
   # Harici seslendirmeyi baştan yükle; sahne sürelerini konuşma metni ağırlığına göre dağıt.
   narration = None
-  scene_weights = [max(1, len((item.get("cap") or "").split())) for item in scenes]
+  scene_weights = [
+    max(1.0, float(item.get("timingWeight") or max(1, len((item.get("cap") or "").split()))))
+    for item in scenes
+  ]
+  planned_scene_durations = None
+  actual_scene_durations = []
   if narration_url and narration_url.strip():
     try:
       n_path = os.path.join(work_dir, "narration.mp3")
@@ -481,7 +514,7 @@ async def render_coklu_mp4(scenes_json, voice="tr-TR-AhmetNeural", rate="+5%", s
         f.write(nr.content)
       narration = AudioFileClip(n_path)
       total_weight = max(1, sum(scene_weights))
-      scene_durations = [float(narration.duration) * weight / total_weight for weight in scene_weights]
+      planned_scene_durations = [float(narration.duration) * weight / total_weight for weight in scene_weights]
     except Exception as e:
       raise gr.Error(f"Seslendirme MP3 yüklenemedi: {e}")
 
@@ -518,9 +551,10 @@ async def render_coklu_mp4(scenes_json, voice="tr-TR-AhmetNeural", rate="+5%", s
         clip = ImageClip(img_styled).set_duration(dur)
     else:
       # Her sahne, birleşik seslendirme süresinden metin uzunluğuna göre pay alır.
-      dur = max(0.1, scene_durations[idx])
+      dur = max(0.1, planned_scene_durations[idx])
       clip = ImageClip(img_styled).set_duration(dur)
 
+    actual_scene_durations.append(float(dur))
     clips.append(clip)
 
   final_video = concatenate_videoclips(clips, method="compose")
@@ -558,7 +592,8 @@ async def render_coklu_mp4(scenes_json, voice="tr-TR-AhmetNeural", rate="+5%", s
       final_video.audio.write_audiofile(
         alignment_audio, fps=16000, nbytes=2, codec="mp3", logger=None
       )
-      srt_path, ass_path = create_word_subtitles(alignment_audio, work_dir)
+      subtitle_scene_durations = planned_scene_durations or actual_scene_durations
+      srt_path, ass_path = create_word_subtitles(alignment_audio, work_dir, scenes, subtitle_scene_durations)
     except Exception as e:
       raise gr.Error(f"Kelime zamanlı altyazı oluşturulamadı: {e}")
 
@@ -725,7 +760,7 @@ demo.launch(share=True, debug=False)</code></pre>
       sceneSummary.textContent = `Toplam: ${cards.length} sahne • Tahmini süre: ${totalSec} sn`;
     }
 
-    function addScene(imgUrl = "", caption = "", duration = 4) {
+    function addScene(imgUrl = "", caption = "", duration = 4, timingWeight = "", subtitleCorrection = "") {
       const card = document.createElement("div");
       card.className = "scene-card bg-slate-800/60 border border-slate-700 rounded-xl p-4 space-y-3";
       card.innerHTML = `
@@ -742,7 +777,11 @@ demo.launch(share=True, debug=False)</code></pre>
           <input type="url" value="${imgUrl}" placeholder="Görsel linki (URL)..." class="scene-img sm:col-span-2 rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm" />
           <input type="number" min="1" max="30" value="${duration}" placeholder="Süre (sn)" class="scene-dur rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm" />
         </div>
-        <input type="text" value="${caption}" placeholder="Sahne altyazısı ve seslendirilecek metin..." class="scene-cap w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm" />
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div><label class="block text-[10px] text-indigo-300 mb-1">⏱️ Seslendirme payı (isteğe bağlı)</label><input type="number" min="1" max="300" step="1" value="${timingWeight}" placeholder="Boş: metin uzunluğuna göre" class="scene-time-weight w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm" /></div>
+          <div><label class="block text-[10px] text-amber-300 mb-1">✍️ Altyazı düzeltmesi (isteğe bağlı)</label><input type="text" value="${subtitleCorrection}" placeholder="Boş: ses otomatik yazıya çevrilir" class="scene-subtitle w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm" /></div>
+        </div>
+        <input type="text" value="${caption}" placeholder="Sahne metni / seslendirilecek metin..." class="scene-cap w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm" />
       `;
 
       card.querySelector(".scene-dur").addEventListener("input", refreshSceneNumbers);
@@ -780,7 +819,9 @@ demo.launch(share=True, debug=False)</code></pre>
         num: i + 1,
         img: c.querySelector(".scene-img").value.trim(),
         cap: c.querySelector(".scene-cap").value.trim() || `Sahne ${i + 1}`,
-        dur: Math.max(1, Number(c.querySelector(".scene-dur").value) || 4)
+        dur: Math.max(1, Number(c.querySelector(".scene-dur").value) || 4),
+        timingWeight: Math.max(0, Number(c.querySelector(".scene-time-weight")?.value) || 0),
+        subtitle: c.querySelector(".scene-subtitle")?.value.trim() || ""
       }));
     }
 
@@ -817,7 +858,7 @@ demo.launch(share=True, debug=False)</code></pre>
       // Seslendirme varsa önizleme sürelerini metin uzunluğuna göre yaklaşık eşleştir.
       const totalVoiceSeconds = narrationPlayer.src && Number.isFinite(narrationPlayer.duration) && narrationPlayer.duration > 0
         ? narrationPlayer.duration : 0;
-      const weights = scenes.map(x => Math.max(1, (x.cap || "").trim().split(/\\s+/).filter(Boolean).length));
+      const weights = scenes.map(x => Math.max(1, Number(x.timingWeight) || (x.cap || "").trim().split(/\\s+/).filter(Boolean).length));
       const weightSum = weights.reduce((a, b) => a + b, 0) || 1;
       const previewDurations = totalVoiceSeconds
         ? weights.map(w => totalVoiceSeconds * w / weightSum)
@@ -838,7 +879,7 @@ demo.launch(share=True, debug=False)</code></pre>
         stageCaption.textContent = s.cap;
         stageInfo.textContent = `Oynatılıyor: Sahne ${s.num} / ${scenes.length} (${s.dur} sn)`;
         stageImg.style.transform = "scale(1.08)";
-        const ms = (previewDurations[i - 1] || s.dur) * 1000;
+        const ms = (previewDurations[i] || s.dur) * 1000;
         i++;
         playTimer = setTimeout(runStep, ms);
       }
@@ -1019,7 +1060,9 @@ demo.launch(share=True, debug=False)</code></pre>
       const items = [...scenesContainer.querySelectorAll(".scene-card")].map(c => ({
         img: c.querySelector(".scene-img")?.value.trim() || "",
         cap: c.querySelector(".scene-cap")?.value.trim() || "",
-        dur: Number(c.querySelector(".scene-dur")?.value) || 4
+        dur: Number(c.querySelector(".scene-dur")?.value) || 4,
+        timingWeight: Number(c.querySelector(".scene-time-weight")?.value) || "",
+        subtitle: c.querySelector(".scene-subtitle")?.value.trim() || ""
       }));
       localStorage.setItem("video_studyo_draft_v1", JSON.stringify({
         scenes: items,
@@ -1106,7 +1149,7 @@ demo.launch(share=True, debug=False)</code></pre>
         const d = JSON.parse(savedDraftRaw);
         if (Array.isArray(d.scenes) && d.scenes.length) {
           scenesContainer.innerHTML = "";
-          d.scenes.forEach(s => addScene(s.img || "", s.cap || "", s.dur || 4));
+          d.scenes.forEach(s => addScene(s.img || "", s.cap || "", s.dur || 4, s.timingWeight || "", s.subtitle || ""));
         }
         if (d.voice && voiceCodeEl) voiceCodeEl.value = d.voice;
         if (d.style && subStyleSelect) { subStyleSelect.value = d.style; if (typeof applySubStyle === "function") applySubStyle(); }
@@ -1325,7 +1368,9 @@ demo.launch(share=True, debug=False)</code></pre>
         const scenes = [...scenesContainer.querySelectorAll(".scene-card")].map(card => ({
           img: card.querySelector(".scene-img")?.value.trim() || "",
           cap: card.querySelector(".scene-cap")?.value.trim() || "",
-          dur: Number(card.querySelector(".scene-dur")?.value) || 4
+          dur: Number(card.querySelector(".scene-dur")?.value) || 4,
+          timingWeight: Number(card.querySelector(".scene-time-weight")?.value) || "",
+          subtitle: card.querySelector(".scene-subtitle")?.value.trim() || ""
         }));
         return {
           schema: "dal-video-project-v1",
@@ -1366,7 +1411,7 @@ demo.launch(share=True, debug=False)</code></pre>
         const d = project && project.data;
         if (!d || !Array.isArray(d.scenes)) throw new Error("Proje dosyası geçerli değil veya sahneler bulunamadı.");
         scenesContainer.innerHTML = "";
-        d.scenes.forEach(scene => addScene(scene.img || "", scene.cap || "", scene.dur || 4));
+        d.scenes.forEach(scene => addScene(scene.img || "", scene.cap || "", scene.dur || 4, scene.timingWeight || "", scene.subtitle || ""));
         if (renderApiUrlEl) renderApiUrlEl.value = d.renderApiUrl || "";
         if (voiceCodeEl) voiceCodeEl.value = d.voice || "tr-TR-AhmetNeural";
         if (subStyleSelect) subStyleSelect.value = d.style || "classic";
