@@ -107,6 +107,27 @@
       </div>
 
       
+      
+      <!-- PROJE KAYDET / YÜKLE: mevcut taslak ve kurgu alanlarına dokunmadan ek modül -->
+      <div id="dal-project-manager" class="bg-slate-950/80 border border-indigo-500/30 rounded-xl p-3.5 space-y-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs font-bold text-indigo-300">🗂️ Proje Yönetimi</span>
+          <input id="dalProjectName" type="text" maxlength="80" placeholder="Proje adı (örn. İlk Yardım Eğitimi)" class="flex-1 min-w-[180px] rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white" />
+          <button id="dalSaveProjectBtn" type="button" class="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-bold">💾 Projeyi Kaydet</button>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="dalProjectSelect" class="flex-1 min-w-[180px] rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white">
+            <option value="">Kayıtlı proje seçin</option>
+          </select>
+          <button id="dalLoadProjectBtn" type="button" class="px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-xs font-bold">📂 Aç</button>
+          <button id="dalDeleteProjectBtn" type="button" class="px-3 py-2 rounded-lg bg-rose-700/70 hover:bg-rose-600 text-xs font-bold">Sil</button>
+          <button id="dalExportProjectBtn" type="button" class="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-bold">⬇️ JSON Yedekle</button>
+          <button id="dalImportProjectBtn" type="button" class="px-3 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-bold">⬆️ JSON İçe Aktar</button>
+          <input id="dalProjectFileInput" type="file" accept=".json,application/json" class="hidden" />
+        </div>
+        <p class="text-[10px] text-slate-500">Projeler bu tarayıcıda saklanır. JSON yedeği ile başka cihazlara aktarabilirsiniz. Müzik dosyası seçimi yerine müzik bağlantısı proje içine kaydedilir.</p>
+      </div>
+
       <!-- FORMAT + KANAL KANCA (HOOK) + ALTYAZI KONUM/BOYUT + MÜZİK SES & SFX -->
       <div id="pro-kurgu-panel" class="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-4">
         <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
@@ -1274,6 +1295,177 @@ demo.launch(share=True, debug=False)</code></pre>
           setTimeout(() => { freshLink.textContent = origText; }, 2500);
         }
       });
+    })();
+
+
+    
+    // DAL proje kayıt sistemi: mevcut video taslağını koruyarak ayrı proje arşivi oluşturur.
+    (function initDalProjectManager() {
+      const STORAGE_KEY = "dal_video_projects_v1";
+      const nameEl = document.getElementById("dalProjectName");
+      const selectEl = document.getElementById("dalProjectSelect");
+      const fileEl = document.getElementById("dalProjectFileInput");
+      const saveBtn = document.getElementById("dalSaveProjectBtn");
+      const loadBtn = document.getElementById("dalLoadProjectBtn");
+      const deleteBtn = document.getElementById("dalDeleteProjectBtn");
+      const exportBtn = document.getElementById("dalExportProjectBtn");
+      const importBtn = document.getElementById("dalImportProjectBtn");
+      if (!nameEl || !selectEl || !saveBtn) return;
+
+      function readProjects() {
+        try {
+          const value = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+          return Array.isArray(value) ? value.filter(p => p && p.id && p.data) : [];
+        } catch (_) { return []; }
+      }
+      function writeProjects(items) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+      }
+      function collectProject(name) {
+        const scenes = [...scenesContainer.querySelectorAll(".scene-card")].map(card => ({
+          img: card.querySelector(".scene-img")?.value.trim() || "",
+          cap: card.querySelector(".scene-cap")?.value.trim() || "",
+          dur: Number(card.querySelector(".scene-dur")?.value) || 4
+        }));
+        return {
+          schema: "dal-video-project-v1",
+          name,
+          updatedAt: new Date().toISOString(),
+          data: {
+            scenes,
+            renderApiUrl: renderApiUrlEl?.value || "",
+            voice: voiceCodeEl?.value || "tr-TR-AhmetNeural",
+            style: subStyleSelect?.value || "classic",
+            transition: transitionSelect?.value || "zoom",
+            musicUrl: musicUrlInput?.value || "",
+            narrationUrl: narrationUrlInput?.value || "",
+            videoFormat: videoFormatSelect?.value || "9:16",
+            captionPosition: captionPosSelect?.value || "bottom",
+            captionSize: captionSizeSelect?.value || "normal",
+            musicVolume: musicVolRange?.value || "25",
+            hook: hookSelect?.value || "",
+            sfxUrl: sfxUrlInput?.value || ""
+          }
+        };
+      }
+      function refreshList(selectedId = "") {
+        const projects = readProjects().sort((a,b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+        selectEl.innerHTML = '<option value="">Kayıtlı proje seçin</option>';
+        projects.forEach(project => {
+          const option = document.createElement("option");
+          option.value = project.id;
+          option.textContent = project.name || "İsimsiz proje";
+          selectEl.appendChild(option);
+        });
+        if (selectedId) selectEl.value = selectedId;
+      }
+      function selectedProject() {
+        return readProjects().find(p => p.id === selectEl.value);
+      }
+      function applyProject(project) {
+        const d = project && project.data;
+        if (!d || !Array.isArray(d.scenes)) throw new Error("Proje dosyası geçerli değil veya sahneler bulunamadı.");
+        scenesContainer.innerHTML = "";
+        d.scenes.forEach(scene => addScene(scene.img || "", scene.cap || "", scene.dur || 4));
+        if (renderApiUrlEl) renderApiUrlEl.value = d.renderApiUrl || "";
+        if (voiceCodeEl) voiceCodeEl.value = d.voice || "tr-TR-AhmetNeural";
+        if (subStyleSelect) subStyleSelect.value = d.style || "classic";
+        if (transitionSelect) transitionSelect.value = d.transition || "zoom";
+        if (musicUrlInput) musicUrlInput.value = d.musicUrl || "";
+        if (narrationUrlInput) narrationUrlInput.value = d.narrationUrl || "";
+        if (videoFormatSelect) videoFormatSelect.value = d.videoFormat || "9:16";
+        if (captionPosSelect) captionPosSelect.value = d.captionPosition || "bottom";
+        if (captionSizeSelect) captionSizeSelect.value = d.captionSize || "normal";
+        if (musicVolRange) musicVolRange.value = d.musicVolume || "25";
+        if (hookSelect && d.hook) hookSelect.value = d.hook;
+        if (sfxUrlInput) sfxUrlInput.value = d.sfxUrl || "";
+        if (typeof bgAudioPlayer !== "undefined") {
+          bgAudioPlayer.pause();
+          bgAudioPlayer.src = d.musicUrl || "";
+          bgAudioPlayer.volume = Math.min(1, Math.max(0.05, Number(d.musicVolume || 25) / 100));
+        }
+        if (typeof narrationPlayer !== "undefined") {
+          narrationPlayer.pause();
+          narrationPlayer.src = d.narrationUrl || "";
+          narrationPlayer.volume = 1;
+        }
+        if (musicVolLabel) musicVolLabel.textContent = (d.musicVolume || "25") + "%";
+        if (typeof applySubStyle === "function") applySubStyle();
+        if (typeof applyFormatAndCaptionStyle === "function") applyFormatAndCaptionStyle();
+        if (typeof updateColabBadge === "function") updateColabBadge();
+        nameEl.value = project.name || "";
+        saveDraftNow();
+        showStatus("✅ “" + (project.name || "Proje") + "” projesi açıldı.");
+      }
+
+      saveBtn.addEventListener("click", () => {
+        const name = nameEl.value.trim();
+        if (!name) { showStatus("Önce projeye bir ad verin.", true); nameEl.focus(); return; }
+        const projects = readProjects();
+        const existing = projects.find(p => p.name.toLocaleLowerCase("tr-TR") === name.toLocaleLowerCase("tr-TR"));
+        const item = collectProject(name);
+        item.id = existing ? existing.id : (Date.now().toString(36) + Math.random().toString(36).slice(2,7));
+        item.createdAt = existing?.createdAt || item.updatedAt;
+        const index = projects.findIndex(p => p.id === item.id);
+        if (index >= 0) projects[index] = item; else projects.push(item);
+        try {
+          writeProjects(projects);
+          refreshList(item.id);
+          saveDraftNow();
+          showStatus("💾 Proje kaydedildi: " + name);
+        } catch (err) { showStatus("Proje kaydedilemedi: tarayıcı depolama alanı dolu olabilir.", true); }
+      });
+
+      if (loadBtn) loadBtn.addEventListener("click", () => {
+        const project = selectedProject();
+        if (!project) { showStatus("Açmak için kayıtlı bir proje seçin.", true); return; }
+        try { applyProject(project); } catch (err) { showStatus(err.message, true); }
+      });
+      if (deleteBtn) deleteBtn.addEventListener("click", () => {
+        const project = selectedProject();
+        if (!project) { showStatus("Silmek için kayıtlı bir proje seçin.", true); return; }
+        if (!window.confirm('"' + project.name + '" projesi silinsin mi?')) return;
+        writeProjects(readProjects().filter(p => p.id !== project.id));
+        refreshList();
+        showStatus("🗑️ Proje silindi.");
+      });
+      if (exportBtn) exportBtn.addEventListener("click", () => {
+        const project = selectedProject() || collectProject(nameEl.value.trim() || "Video Projesi");
+        const blob = new Blob([JSON.stringify(project, null, 2)], { type: "application/json;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = (project.name || "dal-video-projesi").replace(/[^a-z0-9-_ğüşöçıİĞÜŞÖÇ ]/gi, "").trim().replace(/\s+/g, "-") + ".json";
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        showStatus("⬇️ Proje JSON yedeği hazırlandı.");
+      });
+      if (importBtn && fileEl) importBtn.addEventListener("click", () => fileEl.click());
+      if (fileEl) fileEl.addEventListener("change", async () => {
+        const file = fileEl.files && fileEl.files[0];
+        if (!file) return;
+        try {
+          const imported = JSON.parse(await file.text());
+          if (!imported || imported.schema !== "dal-video-project-v1" || !imported.data || !Array.isArray(imported.data.scenes)) {
+            throw new Error("Bu dosya desteklenen DAL video proje yedeği değil.");
+          }
+          const projects = readProjects();
+          const name = String(imported.name || file.name.replace(/\.json$/i, "")).trim() || "İçe Aktarılan Proje";
+          const existing = projects.find(p => p.name.toLocaleLowerCase("tr-TR") === name.toLocaleLowerCase("tr-TR"));
+          imported.name = name;
+          imported.id = existing ? existing.id : (Date.now().toString(36) + Math.random().toString(36).slice(2,7));
+          imported.updatedAt = new Date().toISOString();
+          if (existing) imported.createdAt = existing.createdAt;
+          const idx = projects.findIndex(p => p.id === imported.id);
+          if (idx >= 0) projects[idx] = imported; else projects.push(imported);
+          writeProjects(projects);
+          refreshList(imported.id);
+          nameEl.value = name;
+          showStatus("⬆️ Proje içe aktarıldı. Aç düğmesiyle yükleyebilirsiniz.");
+        } catch (err) { showStatus("İçe aktarma hatası: " + err.message, true); }
+        finally { fileEl.value = ""; }
+      });
+      refreshList();
     })();
 
   </script>
