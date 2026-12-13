@@ -183,11 +183,16 @@
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-emerald-300 mb-1">🎶 Arka Plan Müziği / Aktarılan MP3 (URL)</label>
+          <label class="block text-xs font-semibold text-emerald-300 mb-1">🎶 Arka Plan Müziği</label>
           <div class="space-y-1.5">
             <input id="musicFileInput" type="file" accept="audio/*" class="w-full text-[11px] text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:bg-emerald-600 file:text-white file:font-semibold" />
-            <input id="musicUrlInput" type="url" placeholder="Veya müzik MP3 linki..." class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white" />
+            <input id="musicUrlInput" type="url" placeholder="Müzik MP3 bağlantısı..." class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white" />
           </div>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-indigo-300 mb-1">🎙️ Seslendirme MP3 (URL)</label>
+          <input id="narrationUrlInput" type="url" placeholder="Ses stüdyosundan aktarılan konuşma..." class="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 text-xs text-white" />
+          <p class="text-[10px] text-slate-500 mt-1">Konuşma tam ses seviyesinde, müzik ayrı ve kısık çalar.</p>
         </div>
       </div>
 
@@ -340,7 +345,7 @@ def prepare_frame(img_path, text, out_path, size=(1080, 1920), style="classic"):
   im.save(out_path, quality=90)
 
 
-async def render_coklu_mp4(scenes_json, voice="tr-TR-AhmetNeural", rate="+5%", sub_style="classic", transition="zoom", music_url=""):
+async def render_coklu_mp4(scenes_json, voice="tr-TR-AhmetNeural", rate="+5%", sub_style="classic", transition="zoom", music_url="", narration_url=""):
   try:
     scenes = json.loads(scenes_json)
   except Exception as e:
@@ -375,18 +380,40 @@ async def render_coklu_mp4(scenes_json, voice="tr-TR-AhmetNeural", rate="+5%", s
 
     prepare_frame(img_raw, caption, img_styled, size=(1080, 1920), style=sub_style)
 
-    try:
-      await edge_tts.Communicate(caption, voice, rate=rate).save(audio_mp3)
-      audio_clip = AudioFileClip(audio_mp3)
-      dur = max(min_dur, float(audio_clip.duration) + 0.3)
-      clip = ImageClip(img_styled).set_duration(dur).set_audio(audio_clip)
-    except Exception:
-      dur = min_dur
-      clip = ImageClip(img_styled).set_duration(dur)
+    if not narration_url or not narration_url.strip():
+      try:
+        await edge_tts.Communicate(caption, voice, rate=rate).save(audio_mp3)
+        audio_clip = AudioFileClip(audio_mp3)
+        dur = max(min_dur, float(audio_clip.duration) + 0.3)
+        clip = ImageClip(img_styled).set_duration(dur).set_audio(audio_clip)
+      except Exception:
+        dur = min_dur
+        clip = ImageClip(img_styled).set_duration(dur)
+    else:
+      # Harici seslendirme kullanılıyorsa sahne başına ikinci bir TTS üretme.
+      clip = ImageClip(img_styled).set_duration(min_dur)
 
     clips.append(clip)
 
   final_video = concatenate_videoclips(clips, method="compose")
+
+  # Ses stüdyosundan gelen konuşmayı tam seviyede ayrı anlatım kanalı olarak ekle.
+  if narration_url and narration_url.strip():
+    try:
+      n_path = os.path.join(work_dir, "narration.mp3")
+      nr = requests.get(narration_url.strip(), timeout=60)
+      nr.raise_for_status()
+      with open(n_path, "wb") as f:
+        f.write(nr.content)
+      narration = AudioFileClip(n_path)
+      if narration.duration > final_video.duration:
+        extra = narration.duration - final_video.duration
+        clips[-1] = clips[-1].set_duration(clips[-1].duration + extra)
+        final_video = concatenate_videoclips(clips, method="compose")
+      narration = narration.volumex(1.0).subclip(0, final_video.duration)
+      final_video = final_video.set_audio(narration)
+    except Exception as e:
+      raise gr.Error(f"Seslendirme MP3 yüklenemedi: {e}")
 
   if music_url and music_url.strip():
     try:
@@ -425,12 +452,13 @@ with gr.Blocks(title="AI Çok Sahneli MP4 Render") as demo:
   rate_in = gr.Textbox(value="+5%", label="Hız")
   style_in = gr.Textbox(value="classic", label="Altyazı Stili")
   trans_in = gr.Textbox(value="zoom", label="Geçiş")
-  music_in = gr.Textbox(value="", label="Müzik URL")
+  music_in = gr.Textbox(value="", label="Arka Plan Müziği URL")
+  narration_in = gr.Textbox(value="", label="Seslendirme MP3 URL")
   btn = gr.Button("MP4 Üret", variant="primary")
   vid_out = gr.Video(label="Hazır MP4")
   btn.click(
       fn=render_coklu_mp4,
-      inputs=[scenes_in, voice_in, rate_in, style_in, trans_in, music_in],
+      inputs=[scenes_in, voice_in, rate_in, style_in, trans_in, music_in, narration_in],
       outputs=vid_out,
       api_name="mp4_uret",
   )
@@ -685,7 +713,8 @@ demo.launch(share=True, debug=False)</code></pre>
           rate: "+5%",
           sub_style: subStyleSelect ? subStyleSelect.value : "classic",
           transition: transitionSelect ? transitionSelect.value : "zoom",
-          music_url: musicUrlInput ? musicUrlInput.value.trim() : ""
+          music_url: musicUrlInput ? musicUrlInput.value.trim() : "",
+          narration_url: narrationUrlInput ? narrationUrlInput.value.trim() : ""
         });
         const vidData = res.data[0];
         const vidUrl = vidData.url || vidData;
@@ -707,7 +736,11 @@ demo.launch(share=True, debug=False)</code></pre>
     const transitionSelect = document.getElementById("transitionSelect");
     const musicFileInput = document.getElementById("musicFileInput");
     const musicUrlInput = document.getElementById("musicUrlInput");
+    const narrationUrlInput = document.getElementById("narrationUrlInput");
     const bgAudioPlayer = new Audio();
+    const narrationPlayer = new Audio();
+    narrationPlayer.loop = false;
+    narrationPlayer.volume = 1.0;
     bgAudioPlayer.loop = true;
     bgAudioPlayer.volume = 0.25;
 
@@ -738,6 +771,14 @@ demo.launch(share=True, debug=False)</code></pre>
     if (musicUrlInput) {
       musicUrlInput.addEventListener("change", () => {
         if (musicUrlInput.value.trim()) bgAudioPlayer.src = musicUrlInput.value.trim();
+        saveDraftNow();
+      });
+    }
+    if (narrationUrlInput) {
+      narrationUrlInput.addEventListener("change", () => {
+        const url = narrationUrlInput.value.trim();
+        if (url && /^https?:\/\//i.test(url)) narrationPlayer.src = url;
+        saveDraftNow();
       });
     }
 
@@ -749,8 +790,8 @@ demo.launch(share=True, debug=False)</code></pre>
         const item = JSON.parse(raw);
         const url = String(item.url || "").trim();
         if (!/^https?:\/\//i.test(url)) throw new Error("Geçerli MP3 bağlantısı bulunamadı.");
-        musicUrlInput.value = url;
-        bgAudioPlayer.src = url;
+        narrationUrlInput.value = url;
+        narrationPlayer.src = url;
         if (item.voice && voiceCodeEl) voiceCodeEl.value = item.voice;
         if (item.text && !scenesContainer.querySelector(".scene-card")) {
           const lines = item.text.split(/[.!?\\n]+/).map(s => s.trim()).filter(Boolean).slice(0, 6);
@@ -758,7 +799,7 @@ demo.launch(share=True, debug=False)</code></pre>
         }
         localStorage.removeItem("pending_video_audio");
         saveDraftNow();
-        showStatus("🎙️ Ses stüdyosundan gelen MP3 ve metin aktarıldı. Önizleme için ▶️ Önizle'ye basın. MP4 üretiminde mevcut Colab motorunun müzik kanalı kullanılır.");
+        showStatus("🎙️ Ses stüdyosundan gelen konuşma ve metin aktarıldı. Konuşma ayrı kanalda tam ses seviyesinde işlenecek.");
       } catch (err) {
         showStatus("MP3 aktarımı okunamadı: " + err.message, true);
       }
@@ -771,12 +812,19 @@ demo.launch(share=True, debug=False)</code></pre>
         const tr = transitionSelect ? transitionSelect.value : "zoom";
         stageImg.style.transform = tr === "zoom" ? "scale(1.08)" : tr === "pan" ? "scale(1.08) translateX(-12px)" : "scale(1)";
         if (bgAudioPlayer.src) bgAudioPlayer.play().catch(() => {});
+        if (narrationPlayer.src) {
+          narrationPlayer.pause();
+          narrationPlayer.currentTime = 0;
+          narrationPlayer.play().catch(() => {});
+        }
       });
     }
     if (stopBtn) {
       stopBtn.addEventListener("click", () => {
         bgAudioPlayer.pause();
         bgAudioPlayer.currentTime = 0;
+        narrationPlayer.pause();
+        narrationPlayer.currentTime = 0;
         if (stageImg) stageImg.style.transform = "scale(1)";
       });
     }
@@ -818,7 +866,8 @@ demo.launch(share=True, debug=False)</code></pre>
         voice: voiceCodeEl?.value || "tr-TR-AhmetNeural",
         style: subStyleSelect?.value || "classic",
         transition: transitionSelect?.value || "zoom",
-        musicUrl: musicUrlInput?.value || ""
+        musicUrl: musicUrlInput?.value || "",
+        narrationUrl: narrationUrlInput?.value || ""
       }));
     }
 
@@ -903,6 +952,7 @@ demo.launch(share=True, debug=False)</code></pre>
         if (d.style && subStyleSelect) { subStyleSelect.value = d.style; if (typeof applySubStyle === "function") applySubStyle(); }
         if (d.transition && transitionSelect) transitionSelect.value = d.transition;
         if (d.musicUrl && musicUrlInput) { musicUrlInput.value = d.musicUrl; if (typeof bgAudioPlayer !== "undefined") bgAudioPlayer.src = d.musicUrl; }
+        if (d.narrationUrl && narrationUrlInput) { narrationUrlInput.value = d.narrationUrl; narrationPlayer.src = d.narrationUrl; }
       } catch (e) {}
     }
 
