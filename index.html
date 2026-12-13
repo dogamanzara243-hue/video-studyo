@@ -748,7 +748,7 @@ demo.launch(share=True, debug=False)</code></pre>
       try {
         const item = JSON.parse(raw);
         const url = String(item.url || "").trim();
-        if (!/^https?:\\/\\//i.test(url)) throw new Error("Geçerli MP3 bağlantısı bulunamadı.");
+        if (!/^https?:\/\//i.test(url)) throw new Error("Geçerli MP3 bağlantısı bulunamadı.");
         musicUrlInput.value = url;
         bgAudioPlayer.src = url;
         if (item.voice && voiceCodeEl) voiceCodeEl.value = item.voice;
