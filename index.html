@@ -497,7 +497,7 @@ async def render_coklu_mp4(scenes_json, voice="tr-TR-AhmetNeural", rate="+5%", s
   os.makedirs(work_dir, exist_ok=True)
   clips = []
 
-  # Harici seslendirmeyi baştan yükle; sahne sürelerini konuşma metni ağırlığına göre dağıt.
+  # Harici seslendirmeyi baştan yükle; sahne sürelerini kullanıcı payı veya metin ağırlığına göre dağıt.
   narration = None
   scene_weights = [
     max(1.0, float(item.get("timingWeight") or max(1, len((item.get("cap") or "").split()))))
@@ -876,8 +876,8 @@ demo.launch(share=True, debug=False)</code></pre>
         }
         const s = scenes[i];
         if (s.img) stageImg.src = s.img;
-        stageCaption.textContent = s.cap;
-        stageInfo.textContent = `Oynatılıyor: Sahne ${s.num} / ${scenes.length} (${s.dur} sn)`;
+        stageCaption.textContent = s.subtitle || s.cap;
+        stageInfo.textContent = `Oynatılıyor: Sahne ${s.num} / ${scenes.length} (${(previewDurations[i] || s.dur).toFixed(1)} sn)`;
         stageImg.style.transform = "scale(1.08)";
         const ms = (previewDurations[i] || s.dur) * 1000;
         i++;
